@@ -29,7 +29,7 @@ def checked_mode(path):
     return info.st_mode
 
 
-def select(root, names):
+def select(root, names, keep_empty=False):
     if not stat.S_ISDIR(checked_mode(root)):
         raise ValueError("Expected a build directory")
     required = set(names)
@@ -46,7 +46,9 @@ def select(root, names):
     while pending:
         folder, prefix = pending.pop()
         aliases = set()
+        empty = True
         for child in folder.iterdir():
+            empty = False
             name = prefix + child.name
             if (prefix.startswith(".") or "/." in prefix or child.name.startswith(".")):
                 if name not in required and name not in ancestors:
@@ -66,6 +68,8 @@ def select(root, names):
                 required.discard(name)
             else:
                 raise ValueError("Special file in selection")
+        if keep_empty and prefix and empty:
+            files[prefix] = folder
     if required:
         raise ValueError("Requested file missing or spelled differently")
     if not files:
@@ -81,6 +85,14 @@ def matches(archive, files):
         for entry in entries:
             mode = entry.external_attr >> 16 if entry.create_system == 3 else 0
             path = files[entry.orig_filename]
+            if entry.orig_filename.endswith("/"):
+                if (entry.filename != entry.orig_filename or entry.file_size
+                        or stat.S_IFMT(mode) not in (0, stat.S_IFDIR)):
+                    return False
+                with source.open(entry) as packed:
+                    if packed.read(1):
+                        return False
+                continue
             if (entry.filename != entry.orig_filename or entry.external_attr & 16
                     or stat.S_IFMT(mode) not in (0, stat.S_IFREG)
                     or path.stat().st_size != entry.file_size):
@@ -104,6 +116,10 @@ def pack(output, files):
                 for name, path in files.items():
                     info = zipfile.ZipInfo(name)
                     info.create_system = 3
+                    if name.endswith("/"):
+                        info.external_attr = (0o40755 << 16) | 0x10
+                        archive.writestr(info, b"")
+                        continue
                     info.external_attr = 0o100644 << 16
                     info.compress_type = zipfile.ZIP_DEFLATED
                     info.file_size = path.stat().st_size
@@ -123,13 +139,15 @@ def main():
     parser.add_argument("action", choices=("plan", "pack", "verify"))
     parser.add_argument("root", type=Path)
     parser.add_argument("archive", nargs="?", type=Path)
+    parser.add_argument("--keep-empty", action="store_true",
+                        help="include genuinely empty visible subdirectories")
     parser.add_argument("--include", action="append", default=[], metavar="FILE",
                         help="exact relative dot path, repeat for each file")
     args = parser.parse_args()
     if (args.action == "plan") != (args.archive is None):
         parser.error("Supply a ZIP path only for pack and verify")
     try:
-        files = select(args.root, args.include)
+        files = select(args.root, args.include, args.keep_empty)
         if args.archive and args.archive.resolve().is_relative_to(args.root.resolve()):
             raise ValueError("Keep archives outside the build directory")
         if args.action == "pack":
@@ -137,7 +155,11 @@ def main():
         elif args.action == "verify" and not matches(args.archive, files):
             print("ZIP membership, file types or contents differ", file=sys.stderr)
             return 1
-        print(json.dumps(list(files) if args.action == "plan" else {"files": len(files)}))
+        directories = sum(name.endswith("/") for name in files)
+        counts = {"files": len(files) - directories}
+        if args.keep_empty:
+            counts["empty_directories"] = directories
+        print(json.dumps(list(files) if args.action == "plan" else counts))
         return 0
     except (OSError, ValueError, RuntimeError, OverflowError, zipfile.BadZipFile,
             zipfile.LargeZipFile, EOFError, zlib.error) as exc:

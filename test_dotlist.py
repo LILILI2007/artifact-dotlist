@@ -97,6 +97,38 @@ class Tests(unittest.TestCase):
         self.cli(2, "pack")
         self.assertFalse(self.output.exists())
 
+    def test_empty_leaf(self):
+        (self.root / "run/cache").mkdir(parents=True)
+        (self.root / ".private").mkdir()
+        (self.root / "docs/.meta/empty").mkdir()
+        args = "--keep-empty", "--include", "docs/.meta/other"
+        self.assertEqual(self.cli(0, "plan", *args), ["a", "docs/.meta/other", "run/cache/"])
+        self.assertEqual(self.cli(0, "pack", *args), {"files": 2, "empty_directories": 1})
+        self.cli(0, "verify", *args)
+        self.cli(1, "verify", *args[1:])
+        (self.root / "run/cache/.private").touch()
+        self.cli(1, "verify", *args)
+
+    def test_directories_only(self):
+        (self.root / "a").unlink()
+        (self.root / "empty").mkdir()
+        self.cli(2, "plan")
+        self.assertEqual(self.cli(0, "pack", "--keep-empty"), {"files": 0, "empty_directories": 1})
+        with zipfile.ZipFile(self.output) as archive:
+            self.assertEqual(archive.namelist(), ["empty/"])
+            self.assertTrue(archive.getinfo("empty/").is_dir())
+
+    def test_invalid_directory(self):
+        (self.root / "empty").mkdir()
+        for mode, data in [(0o120777, b""), (0o40755, b"x")]:
+            info = zipfile.ZipInfo("empty/")
+            info.create_system = 3
+            info.external_attr = mode << 16
+            with zipfile.ZipFile(self.output, "w") as z:
+                z.writestr("a", b"a")
+                z.writestr(info, data)
+            self.cli(1, "verify", "--keep-empty")
+
     def test_readback_failure(self):
         with patch.object(dotlist, "matches", return_value=False):
             with self.assertRaises(ValueError):

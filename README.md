@@ -44,6 +44,26 @@ Upload only `site.zip` from a successful run. If your CI service wraps
 it in another archive, extract the outer wrapper before verifying.
 Keep the same build directory available for comparison.
 
+## Preserve empty output directories
+
+Some [artifact workflows](https://github.com/actions/upload-artifact/issues/392)
+drop empty directories. If your build needs an empty `logs` or
+`run/cache` directory after extraction, use the same flag throughout.
+
+```sh
+python -I dotlist.py plan dist --keep-empty
+python -I dotlist.py pack dist tree.zip --keep-empty
+python -I dotlist.py verify dist tree.zip --keep-empty
+```
+
+Only physically empty visible subdirectories are added, with trailing
+slashes in the plan and mode 0755 in the ZIP. Parents are implicit.
+A directory containing only excluded dotfiles is still nonempty and
+is omitted. The input root itself is never an entry. An archive of
+empty subdirectories alone is allowed. Pack and verify return separate
+`files` and `empty_directories` counts with this flag. Combine it with
+repeated `--include` options to add individual dot paths.
+
 ## Rules and exit codes
 
 * Every visible regular file is included. A dot at the beginning of
@@ -57,11 +77,12 @@ Keep the same build directory available for comparison.
   Some nonportable filenames are rejected even on Unix.
 * `pack` requires a fresh path outside the input. It writes regular files
   with mode 0644 and fixed timestamps, then reads them back. It omits
-  empty directories, permissions and executable bits. Use another format
+  empty directories by default and always drops original permissions
+  and executable bits. Use another format
   if those matter. Keep only successful output. A process interruption
   may leave a partial file.
 * `verify` compares exact membership and uncompressed file bytes.
-  Extra entries including directories, duplicate entries and Unix
+  Extra entries including unexpected directories, duplicate entries and Unix
   symlink entries fail. Metadata, archive comments and unrelated bytes
   outside members are not verified. This does not establish authenticity.
 * Exit 0 indicates success. Pack and verify print the selected file count
