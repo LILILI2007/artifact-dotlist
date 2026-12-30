@@ -1,0 +1,149 @@
+"""Package visible build output plus explicitly named dotfiles."""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import sys
+import unicodedata
+import zipfile
+import zlib
+
+
+DEVICE = re.compile(r"con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³]", re.I)
+
+
+def validate(part):
+    if (not part or part.endswith((" ", ".")) or any(ord(c) < 32 or c in '<>:"/\\|?*' for c in part)
+            or part.casefold() == ".git" or DEVICE.fullmatch(part.split(".")[0].rstrip())):
+        raise ValueError("Unsafe or nonportable path component")
+    part.encode("utf8")
+
+
+def checked_mode(path):
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & 1024:
+        raise ValueError("Link or reparse point in selection")
+    return info.st_mode
+
+
+def select(root, names):
+    if not stat.S_ISDIR(checked_mode(root)):
+        raise ValueError("Expected a build directory")
+    required = set(names)
+    ancestors = set()
+    for name in required:
+        parts = name.split("/")
+        for part in parts:
+            validate(part)
+        if not any(part.startswith(".") for part in parts):
+            raise ValueError("--include must name a file with a dot-prefixed component")
+        ancestors.update("/".join(parts[:i]) for i in range(1, len(parts)))
+    files = {}
+    pending = [(root, "")]
+    while pending:
+        folder, prefix = pending.pop()
+        aliases = set()
+        for child in folder.iterdir():
+            name = prefix + child.name
+            if (prefix.startswith(".") or "/." in prefix or child.name.startswith(".")):
+                if name not in required and name not in ancestors:
+                    continue
+            validate(child.name)
+            key = unicodedata.normalize("NFC", child.name).casefold()
+            if key in aliases:
+                raise ValueError("Ambiguous path spellings")
+            aliases.add(key)
+            mode = checked_mode(child)
+            if stat.S_ISDIR(mode):
+                if name in required:
+                    raise ValueError("Include individual files, not directories")
+                pending.append((child, name + "/"))
+            elif stat.S_ISREG(mode):
+                files[name] = child
+                required.discard(name)
+            else:
+                raise ValueError("Special file in selection")
+    if required:
+        raise ValueError("Requested file missing or spelled differently")
+    if not files:
+        raise ValueError("No files selected")
+    return dict(sorted(files.items()))
+
+
+def matches(archive, files):
+    with zipfile.ZipFile(archive) as source:
+        entries = source.infolist()
+        if len(entries) != len(files) or {e.orig_filename for e in entries} != set(files):
+            return False
+        for entry in entries:
+            mode = entry.external_attr >> 16 if entry.create_system == 3 else 0
+            path = files[entry.orig_filename]
+            if (entry.filename != entry.orig_filename or entry.external_attr & 16
+                    or stat.S_IFMT(mode) not in (0, stat.S_IFREG)
+                    or path.stat().st_size != entry.file_size):
+                return False
+            with source.open(entry) as packed, path.open("rb") as original:
+                while True:
+                    chunk = original.read(131072)
+                    if not chunk:
+                        if packed.read(1):
+                            return False
+                        break
+                    if chunk != packed.read(len(chunk)):
+                        return False
+    return True
+
+
+def pack(output, files):
+    with output.open("xb") as stream:
+        try:
+            with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+                for name, path in files.items():
+                    info = zipfile.ZipInfo(name)
+                    info.create_system = 3
+                    info.external_attr = 0o100644 << 16
+                    info.compress_type = zipfile.ZIP_DEFLATED
+                    info.file_size = path.stat().st_size
+                    with path.open("rb") as src, archive.open(info, "w") as dest:
+                        shutil.copyfileobj(src, dest)
+            stream.close()
+            if not matches(output, files):
+                raise ValueError("ZIP failed read-back")
+        except BaseException:
+            stream.close()
+            output.unlink(missing_ok=True)
+            raise
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("action", choices=("plan", "pack", "verify"))
+    parser.add_argument("root", type=Path)
+    parser.add_argument("archive", nargs="?", type=Path)
+    parser.add_argument("--include", action="append", default=[], metavar="FILE",
+                        help="exact relative dot path, repeat for each file")
+    args = parser.parse_args()
+    if (args.action == "plan") != (args.archive is None):
+        parser.error("Supply a ZIP path only for pack and verify")
+    try:
+        files = select(args.root, args.include)
+        if args.archive and args.archive.resolve().is_relative_to(args.root.resolve()):
+            raise ValueError("Keep archives outside the build directory")
+        if args.action == "pack":
+            pack(args.archive, files)
+        elif args.action == "verify" and not matches(args.archive, files):
+            print("ZIP membership, file types or contents differ", file=sys.stderr)
+            return 1
+        print(json.dumps(list(files) if args.action == "plan" else {"files": len(files)}))
+        return 0
+    except (OSError, ValueError, RuntimeError, OverflowError, zipfile.BadZipFile,
+            zipfile.LargeZipFile, EOFError, zlib.error) as exc:
+        print("Cannot process artifact:", ascii(str(exc)), file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,108 @@
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import warnings
+import zipfile
+
+import dotlist
+
+
+class Tests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = Path(temp.name)
+        self.root = self.base / "dist"
+        self.output = self.base / "bundle.zip"
+        for name in ("a", ".env", "docs/.marker", "docs/.meta/合同", "docs/.meta/other",
+                     "docs/.meta/sub/x", ".git/config", ".cache/out"):
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(name.encode())
+
+    def cli(self, code, action, *args):
+        cmd = [sys.executable, "-I", "-S", dotlist.__file__, action, self.root]
+        if action != "plan":
+            cmd.append(self.output)
+        result = subprocess.run(cmd + list(args), capture_output=True)
+        self.assertEqual(result.returncode, code, result.stderr)
+        if code:
+            self.assertFalse(result.stdout)
+        else:
+            return json.loads(result.stdout)
+
+    def test_hidden_siblings(self):
+        self.assertEqual(self.cli(0, "plan"), ["a"])
+        args = ["--include", "docs/.meta/合同", "--include", "docs/.marker"]
+        self.assertEqual(self.cli(0, "plan", *args), ["a", "docs/.marker", "docs/.meta/合同"])
+        self.assertEqual(self.cli(0, "pack", *args), {"files": 3})
+        self.cli(0, "verify", *args)
+        self.cli(1, "verify")
+        with zipfile.ZipFile(self.output) as archive:
+            self.assertEqual(archive.namelist(), ["a", "docs/.marker", "docs/.meta/合同"])
+            self.assertEqual(archive.read("docs/.meta/合同"), "docs/.meta/合同".encode())
+
+    def test_bad_requests(self):
+        for bad in (".missing", ".git/config", ".cache", "a", "docs/.meta/", ".cache/../a",
+                    ".cache/*", "/.env", ".cache\\out", ".cache/NUL", "C:/.env", ".cache//out"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                dotlist.select(self.root, [bad])
+
+    def test_no_overwrite(self):
+        self.output.write_bytes(b"original")
+        self.cli(2, "pack")
+        self.assertEqual(self.output.read_bytes(), b"original")
+
+    def test_nested_archive(self):
+        self.output = self.root / "output.zip"
+        self.cli(2, "pack")
+        self.assertFalse(self.output.exists())
+
+    def test_wrong_bytes(self):
+        (self.root / "a").write_bytes(b"1" * 300000)
+        self.cli(0, "pack")
+        (self.root / "a").write_bytes(b"1" * 299999 + b"2")
+        self.cli(1, "verify")
+
+    def test_duplicate(self):
+        with warnings.catch_warnings(), zipfile.ZipFile(self.output, "w") as z:
+            warnings.simplefilter("ignore", UserWarning)
+            z.writestr("a", b"a")
+            z.writestr("a", b"a")
+        self.cli(1, "verify")
+
+    def test_link_entry(self):
+        info = zipfile.ZipInfo("a")
+        info.create_system = 3
+        info.external_attr = 0o120777 << 16
+        with zipfile.ZipFile(self.output, "w") as z:
+            z.writestr(info, b"a")
+        self.cli(1, "verify")
+
+    def test_link_source(self):
+        with patch.object(dotlist.stat, "S_ISLNK", side_effect=[False, True]):
+            with self.assertRaisesRegex(ValueError, "Link"):
+                dotlist.select(self.root, [])
+
+    def test_damaged(self):
+        self.output.write_bytes(b"not a zip")
+        self.cli(2, "verify")
+
+    def test_empty(self):
+        (self.root / "a").unlink()
+        self.cli(2, "pack")
+        self.assertFalse(self.output.exists())
+
+    def test_readback_failure(self):
+        with patch.object(dotlist, "matches", return_value=False):
+            with self.assertRaises(ValueError):
+                dotlist.pack(self.output, dotlist.select(self.root, []))
+        self.assertFalse(self.output.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
