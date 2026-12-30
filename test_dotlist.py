@@ -92,6 +92,37 @@ class Tests(unittest.TestCase):
         self.output.write_bytes(b"not a zip")
         self.cli(2, "verify")
 
+    def test_explicit_executables(self):
+        (self.root / "logs").mkdir()
+        (self.root / "data").touch()
+        opts = ["--include", "docs/.marker", "--keep-empty"]
+        args = opts + ["--executable", "a", "--executable", "docs/.marker"]
+        self.assertEqual(self.cli(0, "plan", *args),
+                         {"a": "100755", "data": "100644", "docs/.marker": "100755", "logs/": "040755"})
+        self.cli(0, "pack", *args)
+        self.cli(0, "verify", *args)
+        self.cli(0, "verify", *opts)
+        self.cli(1, "verify", *opts, "--check-modes")
+        self.cli(1, "verify", *args[:-2])
+        self.cli(1, "verify", *args, "--executable", "data")
+
+    def test_mode_never_adds_files(self):
+        (self.root / "logs").mkdir()
+        for name in (".env", "logs/", "missing", "A", "../a"):
+            self.cli(2, "pack", "--keep-empty", "--executable", name)
+            self.assertFalse(self.output.exists())
+
+    def test_mode_metadata(self):
+        for system, mode in [(0, 0o100755), (3, 0o104755), (3, 0o100777), (3, 0o100644)]:
+            info = zipfile.ZipInfo("a")
+            info.create_system = system
+            info.external_attr = mode << 16
+            with zipfile.ZipFile(self.output, "w") as z:
+                z.writestr(info, b"a")
+            self.cli(0, "verify")
+            self.cli(1, "verify", "--executable", "a")
+        self.cli(0, "verify", "--check-modes")
+
     def test_empty(self):
         (self.root / "a").unlink()
         self.cli(2, "pack")

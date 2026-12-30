@@ -64,6 +64,33 @@ empty subdirectories alone is allowed. Pack and verify return separate
 `files` and `empty_directories` counts with this flag. Combine it with
 repeated `--include` options to add individual dot paths.
 
+## Ship executable launchers from Windows
+
+[Zipped Actions uploads can lose permissions](https://github.com/actions/upload-artifact#permission-loss).
+When the intended Unix permissions are known, declare them on the inner
+ZIP. For a build with a launcher at `dist/bin/start`, run
+
+```sh
+python -I dotlist.py plan dist --executable bin/start
+python -I dotlist.py pack dist app.zip --executable bin/start
+python -I dotlist.py verify dist app.zip --executable bin/start
+```
+
+Repeat `--executable` for each exact file path. It never selects files.
+For a hidden launcher use both `--include .helper` and
+`--executable .helper`. Only designate trusted programs.
+
+With any executable specified, the plan becomes a JSON object mapping
+paths to octal type and permission strings. Launchers get `100755`,
+other files `100644` and explicit empty directories `040755`. Verify
+checks **all** stored Unix modes, including unexpected executable bits
+and missing Unix metadata. Use `--check-modes` for the same behavior
+with zero launchers. Pack always checks modes on read-back.
+
+Inspect with `tar -tvf app.zip` using bsdtar. Use a Unix extractor that
+restores permissions and check the result on the deployment host.
+Verifying the ZIP cannot guarantee the extracted file will run.
+
 ## Rules and exit codes
 
 * Every visible regular file is included. A dot at the beginning of
@@ -76,14 +103,14 @@ repeated `--include` options to add individual dot paths.
   reparse point, special file or ambiguous case-folded spelling fails.
   Some nonportable filenames are rejected even on Unix.
 * `pack` requires a fresh path outside the input. It writes regular files
-  with mode 0644 and fixed timestamps, then reads them back. It omits
-  empty directories by default and always drops original permissions
-  and executable bits. Use another format
-  if those matter. Keep only successful output. A process interruption
+  with mode 0644 by default and fixed timestamps, then reads them back.
+  Original permissions are never copied. Empty directories are omitted
+  by default. Keep only successful output. A process interruption
   may leave a partial file.
 * `verify` compares exact membership and uncompressed file bytes.
   Extra entries including unexpected directories, duplicate entries and Unix
-  symlink entries fail. Metadata, archive comments and unrelated bytes
+  symlink entries fail. Apart from the optional Unix mode checks,
+  other metadata, archive comments and unrelated bytes
   outside members are not verified. This does not establish authenticity.
 * Exit 0 indicates success. Pack and verify print the selected file count
   as JSON. Exit 1 indicates a verification mismatch. Exit 2 indicates

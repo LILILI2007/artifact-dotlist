@@ -77,13 +77,21 @@ def select(root, names, keep_empty=False):
     return dict(sorted(files.items()))
 
 
-def matches(archive, files):
+def unix_mode(name, executables):
+    if name.endswith("/"):
+        return 0o40755
+    return 0o100755 if name in executables else 0o100644
+
+
+def matches(archive, files, executables=None):
     with zipfile.ZipFile(archive) as source:
         entries = source.infolist()
         if len(entries) != len(files) or {e.orig_filename for e in entries} != set(files):
             return False
         for entry in entries:
             mode = entry.external_attr >> 16 if entry.create_system == 3 else 0
+            if executables is not None and mode != unix_mode(entry.orig_filename, executables):
+                return False
             path = files[entry.orig_filename]
             if entry.orig_filename.endswith("/"):
                 if (entry.filename != entry.orig_filename or entry.file_size
@@ -109,24 +117,24 @@ def matches(archive, files):
     return True
 
 
-def pack(output, files):
+def pack(output, files, executables=frozenset()):
     with output.open("xb") as stream:
         try:
             with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as archive:
                 for name, path in files.items():
                     info = zipfile.ZipInfo(name)
                     info.create_system = 3
+                    info.external_attr = unix_mode(name, executables) << 16
                     if name.endswith("/"):
-                        info.external_attr = (0o40755 << 16) | 0x10
+                        info.external_attr |= 0x10
                         archive.writestr(info, b"")
                         continue
-                    info.external_attr = 0o100644 << 16
                     info.compress_type = zipfile.ZIP_DEFLATED
                     info.file_size = path.stat().st_size
                     with path.open("rb") as src, archive.open(info, "w") as dest:
                         shutil.copyfileobj(src, dest)
             stream.close()
-            if not matches(output, files):
+            if not matches(output, files, executables):
                 raise ValueError("ZIP failed read-back")
         except BaseException:
             stream.close()
@@ -141,6 +149,10 @@ def main():
     parser.add_argument("archive", nargs="?", type=Path)
     parser.add_argument("--keep-empty", action="store_true",
                         help="include genuinely empty visible subdirectories")
+    parser.add_argument("--executable", action="append", default=[], metavar="FILE",
+                        help="assign 0755 to an already selected file and check all modes (repeatable)")
+    parser.add_argument("--check-modes", action="store_true",
+                        help="show or verify exact Unix modes even without executables")
     parser.add_argument("--include", action="append", default=[], metavar="FILE",
                         help="exact relative dot path, repeat for each file")
     args = parser.parse_args()
@@ -148,18 +160,28 @@ def main():
         parser.error("Supply a ZIP path only for pack and verify")
     try:
         files = select(args.root, args.include, args.keep_empty)
+        executables = set(args.executable)
+        if any(name not in files or name.endswith("/") for name in executables):
+            raise ValueError("--executable requires an exact selected file path")
+        strict = args.check_modes or bool(executables)
         if args.archive and args.archive.resolve().is_relative_to(args.root.resolve()):
             raise ValueError("Keep archives outside the build directory")
         if args.action == "pack":
-            pack(args.archive, files)
-        elif args.action == "verify" and not matches(args.archive, files):
-            print("ZIP membership, file types or contents differ", file=sys.stderr)
+            pack(args.archive, files, executables)
+        elif args.action == "verify" and not matches(args.archive, files, executables if strict else None):
+            print("ZIP membership, file types, requested modes or contents differ", file=sys.stderr)
             return 1
         directories = sum(name.endswith("/") for name in files)
         counts = {"files": len(files) - directories}
         if args.keep_empty:
             counts["empty_directories"] = directories
-        print(json.dumps(list(files) if args.action == "plan" else counts))
+        if args.action == "plan":
+            if strict:
+                print(json.dumps({name: format(unix_mode(name, executables), "06o") for name in files}))
+            else:
+                print(json.dumps(list(files)))
+        else:
+            print(json.dumps(counts))
         return 0
     except (OSError, ValueError, RuntimeError, OverflowError, zipfile.BadZipFile,
             zipfile.LargeZipFile, EOFError, zlib.error) as exc:
