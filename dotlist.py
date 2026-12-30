@@ -7,6 +7,7 @@ import re
 import shutil
 import stat
 import sys
+import tempfile
 import unicodedata
 import zipfile
 import zlib
@@ -117,22 +118,39 @@ def matches(archive, files, executables=None):
     return True
 
 
+def write_zip(stream, files, executables):
+    with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, path in files.items():
+            info = zipfile.ZipInfo(name)
+            info.create_system = 3
+            info.external_attr = unix_mode(name, executables) << 16
+            if name.endswith("/"):
+                info.external_attr |= 0x10
+                archive.writestr(info, b"")
+                continue
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.file_size = path.stat().st_size
+            with path.open("rb") as src, archive.open(info, "w") as dest:
+                shutil.copyfileobj(src, dest)
+
+
+def identical(archive, files, executables):
+    """Compare with a fresh archive without holding either ZIP in memory."""
+    with tempfile.TemporaryFile() as rebuilt, archive.open("rb") as original:
+        write_zip(rebuilt, files, executables)
+        rebuilt.seek(0)
+        while True:
+            block = rebuilt.read(131072)
+            if original.read(len(block) or 1) != block:
+                return False
+            if not block:
+                return True
+
+
 def pack(output, files, executables=frozenset()):
     with output.open("xb") as stream:
         try:
-            with zipfile.ZipFile(stream, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-                for name, path in files.items():
-                    info = zipfile.ZipInfo(name)
-                    info.create_system = 3
-                    info.external_attr = unix_mode(name, executables) << 16
-                    if name.endswith("/"):
-                        info.external_attr |= 0x10
-                        archive.writestr(info, b"")
-                        continue
-                    info.compress_type = zipfile.ZIP_DEFLATED
-                    info.file_size = path.stat().st_size
-                    with path.open("rb") as src, archive.open(info, "w") as dest:
-                        shutil.copyfileobj(src, dest)
+            write_zip(stream, files, executables)
             stream.close()
             if not matches(output, files, executables):
                 raise ValueError("ZIP failed read-back")
@@ -155,7 +173,11 @@ def main():
                         help="show or verify exact Unix modes even without executables")
     parser.add_argument("--include", action="append", default=[], metavar="FILE",
                         help="exact relative dot path, repeat for each file")
+    parser.add_argument("--exact", action="store_true",
+                        help="verify all ZIP bytes against a temporary local rebuild")
     args = parser.parse_args()
+    if args.exact and args.action != "verify":
+        parser.error("--exact requires verify")
     if (args.action == "plan") != (args.archive is None):
         parser.error("Supply a ZIP path only for pack and verify")
     try:
@@ -170,6 +192,9 @@ def main():
             pack(args.archive, files, executables)
         elif args.action == "verify" and not matches(args.archive, files, executables if strict else None):
             print("ZIP membership, file types, requested modes or contents differ", file=sys.stderr)
+            return 1
+        if args.exact and not identical(args.archive, files, executables):
+            print("ZIP bytes differ from local rebuild", file=sys.stderr)
             return 1
         directories = sum(name.endswith("/") for name in files)
         counts = {"files": len(files) - directories}

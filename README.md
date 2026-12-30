@@ -91,6 +91,28 @@ Inspect with `tar -tvf app.zip` using bsdtar. Use a Unix extractor that
 restores permissions and check the result on the deployment host.
 Verifying the ZIP cannot guarantee the extracted file will run.
 
+## Verify a byte-for-byte rebuild
+
+```sh
+python dotlist.py pack dist release.zip --include .nojekyll
+python dotlist.py verify dist release.zip --include .nojekyll --exact
+```
+
+Normal verification accepts equivalent files with different ZIP metadata.
+For repeatable releases, `--exact` also compares the entire ZIP with a
+fresh local build, including entry order, compression, timestamps, modes,
+comments and trailing bytes. This can catch a repack even when all
+extracted files match. See [an example of timestamp-driven rebuilds](https://github.com/metalama/Metalama/issues/2061).
+
+Use the same selection and executable flags. Dotlist sorts entries and
+uses a fixed ZIP timestamp. Pin Dotlist, Python and zlib versions for
+comparisons across machines. Different compressors may produce different
+bytes from identical files. A mismatch returns 1.
+
+Allow temporary disk space for one extra ZIP. The temporary file contains
+the selected data and is closed after comparison. Neither the input ZIP
+nor the source tree is modified. This check cannot identify who built a ZIP.
+
 ## Rules and exit codes
 
 * Every visible regular file is included. A dot at the beginning of
@@ -109,7 +131,7 @@ Verifying the ZIP cannot guarantee the extracted file will run.
   may leave a partial file.
 * `verify` compares exact membership and uncompressed file bytes.
   Extra entries including unexpected directories, duplicate entries and Unix
-  symlink entries fail. Apart from the optional Unix mode checks,
+  symlink entries fail. Except with --exact or the optional Unix mode checks,
   other metadata, archive comments and unrelated bytes
   outside members are not verified. This does not establish authenticity.
 * Exit 0 indicates success. Pack and verify print the selected file count

@@ -35,6 +35,34 @@ class Tests(unittest.TestCase):
         else:
             return json.loads(result.stdout)
 
+    def test_exact(self):
+        (self.root / "empty").mkdir()
+        flags = ("--executable", "a", "--keep-empty", "--include", "docs/.marker")
+        self.cli(0, "pack", *flags)
+        original = self.output.read_bytes()
+        self.cli(0, "verify", *flags, "--exact")
+        self.cli(1, "verify", "--keep-empty", "--include", "docs/.marker", "--exact")
+        self.assertEqual(self.output.read_bytes(), original)
+
+    def test_comment(self):
+        self.cli(0, "pack")
+        with zipfile.ZipFile(self.output, "a") as z:
+            z.comment = b"added"
+        self.cli(0, "verify", "--check-modes")
+        self.cli(1, "verify", "--exact")
+
+    def test_trailing_bytes(self):
+        self.cli(0, "pack")
+        with self.output.open("ab") as stream:
+            stream.write(b"extra")
+        self.cli(0, "verify")
+        self.cli(1, "verify", "--exact")
+
+    def test_exact_only_for_verify(self):
+        self.cli(2, "plan", "--exact")
+        self.cli(2, "pack", "--exact")
+        self.assertFalse(self.output.exists())
+
     def test_hidden_siblings(self):
         self.assertEqual(self.cli(0, "plan"), ["a"])
         args = ["--include", "docs/.meta/合同", "--include", "docs/.marker"]
