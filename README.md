@@ -44,6 +44,26 @@ Upload only `site.zip` from a successful run. If your CI service wraps
 it in another archive, extract the outer wrapper before verifying.
 Keep the same build directory available for comparison.
 
+## Stop if the reviewed file list changes
+
+A log generated after review can otherwise enter the archive and pass
+verification against the updated directory. Save the plan outside the
+build tree, review it, and keep that same file for both commands.
+
+```sh
+python -I dotlist.py plan dist --check-modes > reviewed.json
+python -I dotlist.py pack dist site.zip --check-modes --expect-plan reviewed.json
+python -I dotlist.py verify dist site.zip --check-modes --expect-plan reviewed.json
+```
+
+Repeat all selection and mode flags. A mismatch exits 1 before creating
+the ZIP. Invalid plans exit 2. The JSON must fit in 16 MiB. Plain plans
+compare the sorted list in order. Mode plans compare path and Unix mode
+pairs regardless of key order. The formats are distinct. Duplicate paths
+are rejected. Protect the reviewed plan from changes. It records no file
+contents, so a replacement under the same name can still pass this check.
+Keep the build tree quiet and review file contents separately.
+
 ## Preserve empty output directories
 
 Some [artifact workflows](https://github.com/actions/upload-artifact/issues/392)
@@ -135,7 +155,7 @@ nor the source tree is modified. This check cannot identify who built a ZIP.
   other metadata, archive comments and unrelated bytes
   outside members are not verified. This does not establish authenticity.
 * Exit 0 indicates success. Pack and verify print the selected file count
-  as JSON. Exit 1 indicates a verification mismatch. Exit 2 indicates
+  as JSON. Exit 1 indicates a plan or verification mismatch. Exit 2 indicates
   invalid input, a read/write failure or a usage error.
 * Use trusted ZIPs and a quiet local tree with trusted parent directories.
   Hard links look like regular files. Concurrent changes are unsupported.

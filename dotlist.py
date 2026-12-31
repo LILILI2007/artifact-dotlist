@@ -160,6 +160,36 @@ def pack(output, files, executables=frozenset()):
             raise
 
 
+def selection_plan(files, executables, strict):
+    if strict:
+        return {name: format(unix_mode(name, executables), "06o") for name in files}
+    return list(files)
+
+
+def read_plan(path):
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError("Duplicate plan key")
+        return result
+
+    with path.open("rb") as stream:
+        data = stream.read(16 * 1024 * 1024 + 1)
+    if len(data) > 16 * 1024 * 1024:
+        raise ValueError("Plan exceeds 16 MiB")
+    try:
+        plan = json.loads(data, object_pairs_hook=unique)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("Invalid plan JSON or duplicate key") from exc
+    if isinstance(plan, list) and all(isinstance(name, str) for name in plan):
+        if len(plan) == len(set(plan)):
+            return plan
+    if isinstance(plan, dict) and all(isinstance(mode, str) and re.fullmatch("[0-7]{6}", mode)
+                                      for mode in plan.values()):
+        return plan
+    raise ValueError("Expected a path list or mode map without duplicates")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("action", choices=("plan", "pack", "verify"))
@@ -173,9 +203,13 @@ def main():
                         help="show or verify exact Unix modes even without executables")
     parser.add_argument("--include", action="append", default=[], metavar="FILE",
                         help="exact relative dot path, repeat for each file")
+    parser.add_argument("--expect-plan", type=Path, metavar="JSON",
+                        help="compare selection with reviewed plan before pack or verify")
     parser.add_argument("--exact", action="store_true",
                         help="verify all ZIP bytes against a temporary local rebuild")
     args = parser.parse_args()
+    if args.expect_plan and args.action == "plan":
+        parser.error("--expect-plan requires pack or verify")
     if args.exact and args.action != "verify":
         parser.error("--exact requires verify")
     if (args.action == "plan") != (args.archive is None):
@@ -188,6 +222,12 @@ def main():
         strict = args.check_modes or bool(executables)
         if args.archive and args.archive.resolve().is_relative_to(args.root.resolve()):
             raise ValueError("Keep archives outside the build directory")
+        if args.expect_plan:
+            if args.expect_plan.resolve().is_relative_to(args.root.resolve()):
+                raise ValueError("Keep the reviewed plan outside the build directory")
+            if read_plan(args.expect_plan) != selection_plan(files, executables, strict):
+                print("Selection differs from reviewed plan", file=sys.stderr)
+                return 1
         if args.action == "pack":
             pack(args.archive, files, executables)
         elif args.action == "verify" and not matches(args.archive, files, executables if strict else None):
@@ -201,10 +241,7 @@ def main():
         if args.keep_empty:
             counts["empty_directories"] = directories
         if args.action == "plan":
-            if strict:
-                print(json.dumps({name: format(unix_mode(name, executables), "06o") for name in files}))
-            else:
-                print(json.dumps(list(files)))
+            print(json.dumps(selection_plan(files, executables, strict)))
         else:
             print(json.dumps(counts))
         return 0

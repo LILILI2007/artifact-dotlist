@@ -35,6 +35,37 @@ class Tests(unittest.TestCase):
         else:
             return json.loads(result.stdout)
 
+    def test_expect_plan(self):
+        plan = self.base / "plan.json"
+        flags = ("--include", "docs/.meta/合同")
+        plan.write_bytes(json.dumps(self.cli(0, "plan", *flags)).encode("utf-16"))
+        checked = (*flags, "--expect-plan", plan)
+        new = self.root / "debug.log"
+        new.touch()
+        self.cli(1, "pack", *checked)
+        self.assertFalse(self.output.exists())
+        new.unlink()
+        self.cli(0, "pack", *checked)
+        self.cli(0, "verify", *checked)
+        self.cli(1, "verify", *checked, "--check-modes")
+
+    def test_plan_modes(self):
+        plan = self.base / "plan.json"
+        plan.write_text(json.dumps(self.cli(0, "plan", "--executable", "a")))
+        flags = ("--expect-plan", plan)
+        self.cli(1, "pack", *flags, "--check-modes")
+        self.cli(0, "pack", *flags, "--executable", "a")
+        self.cli(0, "verify", *flags, "--executable", "a", "--exact")
+
+    def test_bad_plans(self):
+        plan = self.base / "plan.json"
+        for text in ['{', '["a","a"]', '{"a":"100644","a":"100644"}', '[1]', '{"a":1}']:
+            plan.write_text(text)
+            self.cli(2, "pack", "--expect-plan", plan)
+        self.cli(2, "plan", "--expect-plan", plan)
+        self.cli(2, "pack", "--expect-plan", self.root / "a")
+        self.assertFalse(self.output.exists())
+
     def test_exact(self):
         (self.root / "empty").mkdir()
         flags = ("--executable", "a", "--keep-empty", "--include", "docs/.marker")
