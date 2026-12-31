@@ -64,6 +64,28 @@ are rejected. Protect the reviewed plan from changes. It records no file
 contents, so a replacement under the same name can still pass this check.
 Keep the build tree quiet and review file contents separately.
 
+## Enforce a size limit before uploading
+
+For a [per-artifact budget](https://github.com/actions/upload-artifact/issues/357),
+apply limits to the same selection you package. This example allows
+50 MiB of input files and a 10 MiB ZIP.
+
+```sh
+python -I dotlist.py plan dist --max-input-bytes 52428800
+python -I dotlist.py pack dist site.zip --max-input-bytes 52428800 --max-zip-bytes 10485760
+python -I dotlist.py verify dist site.zip --max-zip-bytes 10485760
+```
+
+Both limits accept nonnegative decimal byte counts, including zero.
+Equality passes. Exceeding either limit exits 1 with actual and allowed
+sizes on stderr. The input limit sums selected file lengths in the local
+tree before packaging or comparison. Skipped dotfiles and directory entries
+do not count. The ZIP limit applies only to pack and verify. It includes
+headers and directory entries. Pack writes the entire ZIP before measuring
+it and removes its new output if oversized. Reserve enough temporary space.
+Verify checks the supplied archive size without modifying it. Any outer
+wrapper added by a hosting service is outside these limits.
+
 ## Preserve empty output directories
 
 Some [artifact workflows](https://github.com/actions/upload-artifact/issues/392)
@@ -155,7 +177,7 @@ nor the source tree is modified. This check cannot identify who built a ZIP.
   other metadata, archive comments and unrelated bytes
   outside members are not verified. This does not establish authenticity.
 * Exit 0 indicates success. Pack and verify print the selected file count
-  as JSON. Exit 1 indicates a plan or verification mismatch. Exit 2 indicates
+  as JSON. Exit 1 indicates a size limit violation, plan or verification mismatch. Exit 2 indicates
   invalid input, a read/write failure or a usage error.
 * Use trusted ZIPs and a quiet local tree with trusted parent directories.
   Hard links look like regular files. Concurrent changes are unsupported.

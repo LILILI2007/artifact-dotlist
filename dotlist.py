@@ -147,11 +147,28 @@ def identical(archive, files, executables):
                 return True
 
 
-def pack(output, files, executables=frozenset()):
+class BudgetExceeded(Exception):
+    pass
+
+
+def byte_limit(value):
+    if not re.fullmatch("[0-9]+", value):
+        raise argparse.ArgumentTypeError("expected a nonnegative byte count")
+    return int(value)
+
+
+def enforce(label, size, limit):
+    if limit is not None and size > limit:
+        raise BudgetExceeded(f"{label} exceeds limit ({size} > {limit} bytes)")
+
+
+def pack(output, files, executables=frozenset(), max_zip_bytes=None):
     with output.open("xb") as stream:
         try:
             write_zip(stream, files, executables)
             stream.close()
+            if max_zip_bytes is not None:
+                enforce("ZIP", output.stat().st_size, max_zip_bytes)
             if not matches(output, files, executables):
                 raise ValueError("ZIP failed read-back")
         except BaseException:
@@ -203,11 +220,17 @@ def main():
                         help="show or verify exact Unix modes even without executables")
     parser.add_argument("--include", action="append", default=[], metavar="FILE",
                         help="exact relative dot path, repeat for each file")
+    parser.add_argument("--max-input-bytes", type=byte_limit, metavar="N",
+                        help="reject a selected file total above N uncompressed bytes")
+    parser.add_argument("--max-zip-bytes", type=byte_limit, metavar="N",
+                        help="reject an archive larger than N bytes, including ZIP overhead")
     parser.add_argument("--expect-plan", type=Path, metavar="JSON",
                         help="compare selection with reviewed plan before pack or verify")
     parser.add_argument("--exact", action="store_true",
                         help="verify all ZIP bytes against a temporary local rebuild")
     args = parser.parse_args()
+    if args.max_zip_bytes is not None and args.action == "plan":
+        parser.error("--max-zip-bytes requires pack or verify")
     if args.expect_plan and args.action == "plan":
         parser.error("--expect-plan requires pack or verify")
     if args.exact and args.action != "verify":
@@ -228,8 +251,13 @@ def main():
             if read_plan(args.expect_plan) != selection_plan(files, executables, strict):
                 print("Selection differs from reviewed plan", file=sys.stderr)
                 return 1
+        if args.max_input_bytes is not None:
+            size = sum(path.stat().st_size for name, path in files.items() if not name.endswith("/"))
+            enforce("Selected input", size, args.max_input_bytes)
+        if args.action == "verify" and args.max_zip_bytes is not None:
+            enforce("ZIP", args.archive.stat().st_size, args.max_zip_bytes)
         if args.action == "pack":
-            pack(args.archive, files, executables)
+            pack(args.archive, files, executables, args.max_zip_bytes)
         elif args.action == "verify" and not matches(args.archive, files, executables if strict else None):
             print("ZIP membership, file types, requested modes or contents differ", file=sys.stderr)
             return 1
@@ -245,6 +273,9 @@ def main():
         else:
             print(json.dumps(counts))
         return 0
+    except BudgetExceeded as exc:
+        print(exc, file=sys.stderr)
+        return 1
     except (OSError, ValueError, RuntimeError, OverflowError, zipfile.BadZipFile,
             zipfile.LargeZipFile, EOFError, zlib.error) as exc:
         print("Cannot process artifact:", ascii(str(exc)), file=sys.stderr)

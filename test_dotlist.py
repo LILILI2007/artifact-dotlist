@@ -66,6 +66,33 @@ class Tests(unittest.TestCase):
         self.cli(2, "pack", "--expect-plan", self.root / "a")
         self.assertFalse(self.output.exists())
 
+    def test_selected_budget(self):
+        flags = ("--max-input-bytes", "1", "--keep-empty")
+        (self.root / "empty").mkdir()
+        self.assertEqual(self.cli(0, "plan", *flags), ["a", "empty/"])
+        self.cli(1, "pack", *flags, "--include", ".env")
+        self.assertFalse(self.output.exists())
+        self.cli(0, "pack", *flags)
+        self.cli(1, "verify", "--max-input-bytes", "0")
+
+    def test_zip_budget(self):
+        self.cli(1, "pack", "--max-zip-bytes", "1")
+        self.assertFalse(self.output.exists())
+        self.cli(0, "pack")
+        size = self.output.stat().st_size
+        self.cli(1, "verify", "--max-zip-bytes", str(size - 1))
+        self.cli(0, "verify", "--max-zip-bytes", str(size))
+        self.output.unlink()
+        self.cli(0, "pack", "--max-zip-bytes", str(size))
+
+    def test_invalid_budget(self):
+        self.cli(2, "plan", "--max-zip-bytes", "5")
+        self.cli(2, "plan", "--max-input-bytes", "-1")
+        self.cli(2, "pack", "--max-zip-bytes", "5MB")
+        self.output.write_bytes(b"existing")
+        self.cli(2, "pack", "--max-zip-bytes", "0")
+        self.assertEqual(self.output.read_bytes(), b"existing")
+
     def test_exact(self):
         (self.root / "empty").mkdir()
         flags = ("--executable", "a", "--keep-empty", "--include", "docs/.marker")
